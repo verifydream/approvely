@@ -1,3 +1,1 @@
-node_modules/
-.env
-*.log
+node_modules/\n.env\nvendor/\npublic/build/\nstorage/*.key\nextension/node_modules/\nextension/.plasmo/
