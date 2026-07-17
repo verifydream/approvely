@@ -14,6 +14,8 @@ return new class extends Migration {
             $table->string('status')->default('pending');
             $table->timestamp('decided_at')->nullable();
             $table->text('notes')->nullable();
+            $table->string('token')->unique()->nullable();
+            $table->timestamp('expires_at')->nullable();
             $table->timestamps();
         });
     }

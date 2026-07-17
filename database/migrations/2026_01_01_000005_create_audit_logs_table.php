@@ -11,6 +11,8 @@ return new class extends Migration {
             $table->string('action');
             $table->string('actor')->nullable();
             $table->text('details')->nullable();
+            $table->string('ip_address', 45)->nullable();
+            $table->text('user_agent')->nullable();
             $table->timestamps();
         });
     }
