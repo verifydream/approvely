@@ -5,14 +5,26 @@ use App\Models\Approval;
 use App\Models\Approver;
 use App\Models\AuditLog;
 use Illuminate\Http\Request;
+use App\Http\Requests\StoreApprovalRequest;
+use App\Http\Requests\DecideApprovalRequest;
+use App\Jobs\SendWhatsAppNotification;
 
+/**
+ * Controller for handling Approvals
+ */
 class ApprovalController extends Controller {
+    /**
+     * Get a list of approvals for the authenticated user
+     */
     public function index(Request $request) {
         return Approval::where('user_id', $request->user()->id)->with('approvers')->orderBy('created_at', 'desc')->get();
     }
 
-    public function store(Request $request) {
-        $data = $request->validate(['title' => 'required', 'description' => 'nullable', 'approvers' => 'nullable|array']);
+    /**
+     * Store a newly created approval in storage.
+     */
+    public function store(StoreApprovalRequest $request) {
+        $data = $request->validated();
         $data['user_id'] = $request->user()->id;
         $approval = Approval::create($data);
 
@@ -22,30 +34,59 @@ class ApprovalController extends Controller {
             }
         }
 
-        AuditLog::create(['approval_id' => $approval->id, 'action' => 'created', 'actor' => $request->user()->name]);
+        AuditLog::create([
+            'approval_id' => $approval->id,
+            'action' => 'created',
+            'actor' => $request->user()->name,
+            'ip_address' => $request->ip(),
+            'user_agent' => $request->userAgent()
+        ]);
         return $approval->load('approvers');
     }
 
-    public function show(Approval $approval) {
+    /**
+     * Display the specified approval.
+     */
+    public function show(Request $request, Approval $approval) {
+        if ($approval->user_id !== $request->user()->id) {
+            abort(403, 'Unauthorized');
+        }
         return $approval->load(['approvers', 'auditLogs']);
     }
 
-    // Public approval page (no auth)
-    public function approvePage($approvalId, $approverId) {
-        $approval = Approval::findOrFail($approvalId);
-        $approver = Approver::where('id', $approverId)->where('approval_id', $approvalId)->firstOrFail();
+    /**
+     * Public approval page (no auth). Validates token and expiry.
+     */
+    public function approvePage($token) {
+        $approver = Approver::where('token', $token)->firstOrFail();
+
+        if ($approver->expires_at && $approver->expires_at->isPast()) {
+            abort(403, 'This approval link has expired.');
+        }
+
+        $approval = $approver->approval;
         return view('approve', compact('approval', 'approver'));
     }
 
-    public function decide(Request $request, $approverId) {
-        $approver = Approver::findOrFail($approverId);
-        $status = $request->validate(['status' => 'required|in:approved,rejected']);
-        $approver->update(['status' => $status['status'], 'decided_at' => now()]);
+    /**
+     * Decide on an approval (Approve/Reject). Validates token and expiry.
+     */
+    public function decide(DecideApprovalRequest $request, $token) {
+        $approver = Approver::where('token', $token)->firstOrFail();
+
+        if ($approver->expires_at && $approver->expires_at->isPast()) {
+            return response()->json(['error' => 'This approval link has expired.'], 403);
+        }
+
+        $status = $request->validated()['status'];
+        $approver->update(['status' => $status, 'decided_at' => now()]);
 
         AuditLog::create([
             'approval_id' => $approver->approval_id,
-            'action' => $status['status'],
+            'action' => $status,
             'actor' => $approver->name,
+            'ip_address' => $request->ip(),
+            'user_agent' => $request->userAgent()
         ]);
 
         // Check if all decided
@@ -60,7 +101,12 @@ class ApprovalController extends Controller {
                 'action' => 'fully_' . $finalStatus,
                 'actor' => 'system',
                 'details' => 'All ' . $approvers->count() . ' approvers decided',
+                'ip_address' => $request->ip(),
+                'user_agent' => $request->userAgent()
             ]);
+
+            // Dispatch notification job
+            SendWhatsAppNotification::dispatch($approver->approval);
         }
 
         return response()->json(['approver' => $approver, 'allDecided' => $approvers->every(fn($a) => $a->status !== 'pending')]);
